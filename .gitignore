@@ -3,3 +3,7 @@ __pycache__/
 *.py[cod]
 *$py.class
 .claude
+app2.py
+app3.py
+stego_image*
+diax.png

@@ -267,6 +267,113 @@ def chi_square_lsb(img: Image.Image):
     return chi2_total, p_value, per_pair
 
 
+def chi_square_sliding(img: Image.Image, window_size: int = 65536):
+    """
+    Sliding-window chi-square PoV analysis (Westfeld & Pfitzmann style).
+
+    Instead of testing the entire image at once, test successive blocks of
+    *window_size* channel bytes.  This detects partial embedding that a
+    global test misses — the stego signal is concentrated in the first N
+    bytes where the message was embedded sequentially.
+
+    Returns
+    -------
+    (positions, p_values) — arrays suitable for plotting.
+    positions[i] is the byte offset of window i; p_values[i] is its p-value.
+    """
+    arr = np.array(img.convert("RGB"), dtype=np.uint8).flatten()
+    n = len(arr)
+    positions = []
+    p_values = []
+
+    for start in range(0, n - window_size + 1, window_size // 2):
+        block = arr[start : start + window_size]
+        counts = np.bincount(block, minlength=256).astype(np.float64)
+        chi2 = 0.0
+        for k in range(128):
+            n1 = counts[2 * k]
+            n2 = counts[2 * k + 1]
+            total = n1 + n2
+            if total == 0:
+                continue
+            expected = total / 2.0
+            chi2 += ((n1 - expected) ** 2 + (n2 - expected) ** 2) / expected
+        p = 1.0 - chi2_dist.cdf(chi2, df=128)
+        positions.append(start)
+        p_values.append(p)
+
+    return np.array(positions), np.array(p_values)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Steganalysis — RS (Regular–Singular) Analysis
+# ─────────────────────────────────────────────────────────────────────────────
+
+def rs_analysis(img: Image.Image, group_size: int = 4):
+    """
+    RS steganalysis (Fridrich, Goljan & Du, 2001).
+
+    Unlike the chi-square PoV test, RS analysis works regardless of whether
+    the hidden payload is random (encrypted) or structured (plain text).
+
+    Algorithm
+    ---------
+    1. Divide each row of pixels into non-overlapping groups of *group_size*.
+    2. For each group compute a discrimination function f = Σ|diff| of
+       adjacent pixel values within the group.
+    3. Apply two flipping operations and re-compute f:
+       - F+  (positive flip): XOR the LSB  → 0↔1, 2↔3, 4↔5 …
+       - F−  (negative flip): shift pairs  → 0↔−1, 1↔2, 3↔4, 5↔6 …
+    4. Classify each group:
+       - Regular (R):  f(flipped) > f(original)
+       - Singular (S): f(flipped) < f(original)
+    5. In a clean image  R+ ≈ R−  and  S+ ≈ S−  (symmetric).
+       In a stego image the positive-flip statistics shift because
+       embedding has already altered the LSBs.
+    6. Estimate the embedding rate:  rate ≈ 1 − (R+ − S+) / (R− − S−).
+
+    Returns
+    -------
+    (R_pos, S_pos, R_neg, S_neg, estimated_embedding_rate)
+    """
+    arr = np.array(img.convert("RGB"), dtype=np.uint8)
+    H, W, C = arr.shape
+    usable_w = (W // group_size) * group_size
+    groups = arr[:, :usable_w, :].astype(np.int16)
+    groups = groups.reshape(H, usable_w // group_size, group_size, C)
+
+    def disc(g):
+        return np.sum(np.abs(np.diff(g, axis=2)), axis=2)
+
+    f_orig = disc(groups)
+
+    # Positive flip: flip LSB (XOR 1)  →  pairs {2k, 2k+1}
+    f_pos = disc(groups ^ 1)
+
+    # Negative flip: 2k↔2k−1, 2k+1↔2k+2  →  shifted pairs
+    groups_neg = np.where(
+        groups % 2 == 0,
+        np.clip(groups - 1, 0, 255),
+        np.clip(groups + 1, 0, 255),
+    )
+    f_neg = disc(groups_neg)
+
+    total = float(f_orig.size)
+    R_pos = np.sum(f_pos > f_orig) / total
+    S_pos = np.sum(f_pos < f_orig) / total
+    R_neg = np.sum(f_neg > f_orig) / total
+    S_neg = np.sum(f_neg < f_orig) / total
+
+    d0 = R_pos - S_pos
+    d1 = R_neg - S_neg
+    if abs(d1) < 1e-10:
+        est_rate = 0.0
+    else:
+        est_rate = max(0.0, min(1.0, 1.0 - d0 / d1))
+
+    return R_pos, S_pos, R_neg, S_neg, est_rate
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Utility — image to bytes for download
 # ─────────────────────────────────────────────────────────────────────────────
@@ -650,13 +757,14 @@ with tab_stega:
                     use_container_width=True,
                 )
 
-        # ── Section 3: Chi-Square Test ────────────────────────────────────
+        # ── Section 3: Chi-Square Test (Global) ─────────────────────────
         st.markdown("---")
-        st.markdown("### 3. Chi-Square Pairs-of-Values (PoV) Test")
+        st.markdown("### 3. Chi-Square Pairs-of-Values (PoV) Test — Global")
         st.markdown(
-            "For each intensity pair {2k, 2k+1}, we test whether the two values "
-            "occur at equal frequency — the fingerprint of LSB substitution. "
-            "A low p-value (< 0.05) strongly suggests hidden data."
+            "Tests whether intensity pairs {2k, 2k+1} have equal frequency "
+            "across the **entire** image. Equal pairs = LSB fingerprint. "
+            "A **high p-value (≥ 0.05)** means pairs are equalised → likely stego. "
+            "A **low p-value (< 0.05)** means pairs are unequal → likely clean."
         )
 
         chi2_a, p_a, pairs_a = chi_square_lsb(img_a)
@@ -697,11 +805,135 @@ with tab_stega:
         plt.close(fig_chi)
 
         st.markdown(f"""
-**Interpretation:**
+**Interpretation (global):**
 - Aggregate χ² (A) = **{chi2_a:.1f}**,  p = **{p_a:.4f}**  → {verdict_a}
-- The horizontal red dashed line marks the per-pair significance threshold (χ²=3.84, α=0.05).
 - A **high** χ² (low p-value) means value pairs are unequal — consistent with a natural image.
 - A **low** χ² (high p-value) means pairs have been equalised — the hallmark of LSB steganography.
+
+> **Note:** The global test can miss short messages hidden in large images because the
+> unmodified pixels dominate the statistics. The sliding-window analysis below solves this.
+""")
+
+        # ── Section 4: Sliding-Window Chi-Square ─────────────────────────
+        st.markdown("---")
+        st.markdown("### 4. Sliding-Window Chi-Square Analysis")
+        st.markdown(
+            "The global test analyses all pixels at once, so a short message in a "
+            "large image gets diluted. The sliding window scans successive blocks "
+            "of pixels in **embedding order** (left→right, top→bottom). "
+            "Windows where the p-value rises above 0.05 indicate equalized pairs "
+            "— the region containing hidden data."
+        )
+
+        pos_a, pvals_a = chi_square_sliding(img_a)
+        stego_windows_a = int(np.sum(pvals_a >= 0.05))
+        sw_verdict_a = (
+            "🔴 Likely Stego" if stego_windows_a > 0
+            else "🟢 Likely Clean"
+        )
+
+        sw1, sw2 = st.columns(2)
+        sw1.metric("Stego windows (A)", f"{stego_windows_a} / {len(pvals_a)}")
+        sw2.metric("Sliding verdict (A)", sw_verdict_a)
+
+        fig_sw, ax_sw = plt.subplots(figsize=(13, 3))
+        ax_sw.plot(
+            pos_a / 1000, pvals_a, color="steelblue",
+            linewidth=1.2, label="Image A",
+        )
+
+        if has_b:
+            pos_b, pvals_b = chi_square_sliding(img_b)
+            stego_windows_b = int(np.sum(pvals_b >= 0.05))
+            sw_verdict_b = (
+                "🔴 Likely Stego" if stego_windows_b > 0
+                else "🟢 Likely Clean"
+            )
+            swb1, swb2 = st.columns(2)
+            swb1.metric("Stego windows (B)", f"{stego_windows_b} / {len(pvals_b)}")
+            swb2.metric("Sliding verdict (B)", sw_verdict_b)
+
+            ax_sw.plot(
+                pos_b / 1000, pvals_b, color="orange",
+                linewidth=1.2, label="Image B",
+            )
+
+        ax_sw.axhline(0.05, color="red", linestyle="--", linewidth=1.2, label="α = 0.05 threshold")
+        ax_sw.set_xlabel("Position in pixel stream (×1000 bytes)")
+        ax_sw.set_ylabel("p-value")
+        ax_sw.set_title("Sliding-window p-value along embedding order")
+        ax_sw.set_ylim(-0.02, 1.02)
+        ax_sw.legend(fontsize=9)
+        plt.tight_layout()
+        st.pyplot(fig_sw)
+        plt.close(fig_sw)
+
+        st.markdown("""
+**Reading the chart:**
+- p-value **above** the red line (≥ 0.05) → that window has equalised pairs → **stego region**.
+- p-value **below** the red line (< 0.05) → natural pair distribution → **clean region**.
+- A sharp drop from high to low p-value reveals exactly where the hidden message ends.
+
+> **Limitation:** The chi-square tests (both global and sliding-window) assume the
+> embedded data has roughly 50/50 bit distribution (random or encrypted).
+> For **plain text** payloads the bits are biased, so pairs shift rather than
+> equalise — the chi-square test may miss them. The RS analysis below does not
+> have this limitation.
+""")
+
+        # ── Section 5: RS Analysis ───────────────────────────────────────
+        st.markdown("---")
+        st.markdown("### 5. RS (Regular–Singular) Analysis")
+        st.markdown(
+            "RS analysis detects LSB steganography regardless of whether the "
+            "hidden message is encrypted (random bits) or plain text (biased bits). "
+            "It measures how flipping LSBs affects pixel-group smoothness. "
+            "In a clean image, R+ ≈ R− and S+ ≈ S−. "
+            "Embedding disrupts this symmetry."
+        )
+
+        Rp_a, Sp_a, Rn_a, Sn_a, rate_a = rs_analysis(img_a)
+        rs_verdict_a = "🔴 Likely Stego" if rate_a > 0.05 else "🟢 Likely Clean"
+
+        rs1, rs2, rs3 = st.columns(3)
+        rs1.metric("Estimated embedding rate (A)", f"{rate_a:.1%}")
+        rs2.metric("RS Verdict (A)", rs_verdict_a)
+        rs3.metric("R+/S+  vs  R−/S− (A)",
+                    f"{Rp_a:.3f}/{Sp_a:.3f}  vs  {Rn_a:.3f}/{Sn_a:.3f}")
+
+        if has_b:
+            Rp_b, Sp_b, Rn_b, Sn_b, rate_b = rs_analysis(img_b)
+            rs_verdict_b = "🔴 Likely Stego" if rate_b > 0.05 else "🟢 Likely Clean"
+
+            rsb1, rsb2, rsb3 = st.columns(3)
+            rsb1.metric("Estimated embedding rate (B)", f"{rate_b:.1%}")
+            rsb2.metric("RS Verdict (B)", rs_verdict_b)
+            rsb3.metric("R+/S+  vs  R−/S− (B)",
+                        f"{Rp_b:.3f}/{Sp_b:.3f}  vs  {Rn_b:.3f}/{Sn_b:.3f}")
+
+        # RS bar chart
+        fig_rs, ax_rs = plt.subplots(figsize=(8, 4))
+        x = np.arange(4)
+        width = 0.35
+        vals_a = [Rp_a, Sp_a, Rn_a, Sn_a]
+        bars_a = ax_rs.bar(x - width / 2, vals_a, width, label="Image A", color="steelblue")
+        if has_b:
+            vals_b = [Rp_b, Sp_b, Rn_b, Sn_b]
+            bars_b = ax_rs.bar(x + width / 2, vals_b, width, label="Image B", color="orange")
+        ax_rs.set_xticks(x)
+        ax_rs.set_xticklabels(["R+", "S+", "R−", "S−"])
+        ax_rs.set_ylabel("Proportion of pixel groups")
+        ax_rs.set_title("RS Analysis — Regular & Singular group proportions")
+        ax_rs.legend(fontsize=9)
+        plt.tight_layout()
+        st.pyplot(fig_rs)
+        plt.close(fig_rs)
+
+        st.markdown(f"""
+**RS interpretation:**
+- **Clean image:** R+ ≈ R− and S+ ≈ S− (the four bars are roughly symmetric).
+- **Stego image:** The symmetry breaks — R+/S+ diverge from R−/S−.
+- Estimated embedding rate (A): **{rate_a:.1%}**  → {rs_verdict_a}
 """)
 
 
