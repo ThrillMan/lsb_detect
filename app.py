@@ -232,8 +232,10 @@ def chi_square_lsb(img: Image.Image):
         n₁ = freq(2k),   n₂ = freq(2k+1),   n̄ = (n₁+n₂)/2
         χ²_k = [(n₁ − n̄)² + (n₂ − n̄)²] / n̄
 
-    Σ χ²_k ~ χ²(df=128) under the null hypothesis (natural image).
-    A small p-value (< 0.05) rejects that hypothesis → likely stego.
+    Σ χ²_k ~ χ²(df=128) under the null hypothesis that each pair has
+    equal frequency (i.e. the image has been modified by LSB embedding).
+    A small p-value (< 0.05) rejects that hypothesis → likely clean.
+    A large p-value means we cannot reject equal-pair frequencies → likely stego.
 
     Parameters
     ----------
@@ -663,7 +665,7 @@ with tab_stega:
         r1, r2, r3 = st.columns(3)
         r1.metric("χ² statistic (A)", f"{chi2_a:.2f}")
         r2.metric("p-value (A)", f"{p_a:.4f}")
-        verdict_a = "🔴 Likely Stego" if p_a < 0.05 else "🟢 Likely Clean"
+        verdict_a = "🟢 Likely Clean" if p_a < 0.05 else "🔴 Likely Stego"
         r3.metric("Verdict (A)", verdict_a)
 
         if has_b:
@@ -671,7 +673,7 @@ with tab_stega:
             rb1, rb2, rb3 = st.columns(3)
             rb1.metric("χ² statistic (B)", f"{chi2_b:.2f}")
             rb2.metric("p-value (B)", f"{p_b:.4f}")
-            verdict_b = "🔴 Likely Stego" if p_b < 0.05 else "🟢 Likely Clean"
+            verdict_b = "🟢 Likely Clean" if p_b < 0.05 else "🔴 Likely Stego"
             rb3.metric("Verdict (B)", verdict_b)
 
         # Per-pair chi² contribution chart
@@ -698,8 +700,8 @@ with tab_stega:
 **Interpretation:**
 - Aggregate χ² (A) = **{chi2_a:.1f}**,  p = **{p_a:.4f}**  → {verdict_a}
 - The horizontal red dashed line marks the per-pair significance threshold (χ²=3.84, α=0.05).
-- Many bars exceeding this threshold indicate that value pairs have been artificially equalised —
-  the hallmark of LSB steganography.
+- A **high** χ² (low p-value) means value pairs are unequal — consistent with a natural image.
+- A **low** χ² (high p-value) means pairs have been equalised — the hallmark of LSB steganography.
 """)
 
 
@@ -757,8 +759,8 @@ or roughly `H × W × 3 / 8` bytes of payload.  A 1920×1080 RGB image holds
 
 | Metric | Formula | Meaning |
 |--------|---------|---------|
-| **MSE** | $\frac{1}{N}\sum_{i}(x_i - \hat x_i)^2$ | Average squared pixel error.  0 = identical. |
-| **PSNR** | $10\log_{10}\!\left(\frac{255^2}{\text{MSE}}\right)$ | Quality in dB.  > 40 dB is visually lossless. |
+| **MSE** | (1/N) · Σ(xᵢ − x̂ᵢ)² | Average squared pixel error.  0 = identical. |
+| **PSNR** | 10 · log₁₀(255² / MSE) | Quality in dB.  > 40 dB is visually lossless. |
 
 LSB steganography with a uniformly random message produces
 **PSNR ≈ 51 dB**, far above the ~30 dB perceptual threshold.
@@ -777,12 +779,12 @@ message this **equalises** the pair frequencies.
 
 **The test computes, for each pair k = 0 … 127:**
 
-$$\chi^2_k = \frac{(n_{2k} - \bar n)^2 + (n_{2k+1} - \bar n)^2}{\bar n},
-\qquad \bar n = \frac{n_{2k}+n_{2k+1}}{2}$$
+    χ²ₖ = [(n₂ₖ − n̄)² + (n₂ₖ₊₁ − n̄)²] / n̄,   where n̄ = (n₂ₖ + n₂ₖ₊₁) / 2
 
-The aggregate $\sum_k \chi^2_k$ follows a $\chi^2(128)$ distribution under
-the null hypothesis (clean image).  A **p-value < 0.05** rejects that
-hypothesis and signals likely steganographic content.
+The aggregate Σ χ²ₖ follows a χ²(128) distribution under the null hypothesis
+that pairs have equal frequencies (i.e. the stego hypothesis).
+A **low p-value (< 0.05)** rejects that hypothesis → the image is likely **clean**.
+A **high p-value** means we cannot reject equal-pair frequencies → likely **stego**.
 
 ---
 
