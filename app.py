@@ -23,14 +23,13 @@ from scipy.stats import chi2 as chi2_dist
 warnings.filterwarnings("ignore")
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Page configuration
+# Page configuration okk
 # ─────────────────────────────────────────────────────────────────────────────
 st.set_page_config(
     page_title="LSB Steganography & Steganalysis",
-    page_icon="🔐",
     layout="wide",
 )
-
+st.set_option("client.toolbarMode", "viewer")
 # ─────────────────────────────────────────────────────────────────────────────
 # Constants
 # ─────────────────────────────────────────────────────────────────────────────
@@ -333,7 +332,7 @@ with tab_embed:
                 f"Image: {w}×{h} px · "
                 f"Max capacity ≈ {capacity_chars:,} UTF-8 characters"
             )
-            st.image(cover_pil, caption="Cover image preview", use_column_width=True)
+            st.image(cover_pil, caption="Cover image preview", use_container_width=True)
 
         if st.button("Embed Message", type="primary", key="btn_embed"):
             if cover_upload is None:
@@ -357,7 +356,7 @@ with tab_embed:
                     st.image(
                         stego_pil,
                         caption="Stego image (visually identical to cover)",
-                        use_column_width=True,
+                        use_container_width=True,
                     )
                     st.download_button(
                         "⬇  Download Stego Image (PNG)",
@@ -386,7 +385,7 @@ with tab_embed:
             st.image(
                 Image.open(stego_upload),
                 caption="Stego image preview",
-                use_column_width=True,
+                use_container_width=True,
             )
 
         if st.button("Extract Message", type="primary", key="btn_extract"):
@@ -472,9 +471,9 @@ with tab_dist:
         # ── Side-by-side preview ─────────────────────────────────────────
         img_col1, img_col2 = st.columns(2)
         with img_col1:
-            st.image(c_pil, caption="Original cover image", use_column_width=True)
+            st.image(c_pil, caption="Original cover image", use_container_width=True)
         with img_col2:
-            st.image(s_pil, caption="Stego image", use_column_width=True)
+            st.image(s_pil, caption="Stego image", use_container_width=True)
 
         # ── Metric cards ─────────────────────────────────────────────────
         m1, m2 = st.columns(2)
@@ -515,7 +514,7 @@ the perceptual threshold, which is why LSB steganography is so effective.
                 "bright pixels show where the images differ. "
                 "Without amplification this would be pure black."
             ),
-            use_column_width=True,
+            use_container_width=True,
         )
 
         # ── Per-channel MSE bar chart ─────────────────────────────────────
@@ -638,7 +637,7 @@ with tab_stega:
             st.image(
                 Image.fromarray(lsb_a, "L"),
                 caption="Image A — LSB plane (R channel)",
-                use_column_width=True,
+                use_container_width=True,
             )
         if has_b:
             with lsb_col_b:
@@ -646,7 +645,7 @@ with tab_stega:
                 st.image(
                     Image.fromarray(lsb_b, "L"),
                     caption="Image B — LSB plane (R channel)",
-                    use_column_width=True,
+                    use_container_width=True,
                 )
 
         # ── Section 3: Chi-Square Test ────────────────────────────────────
